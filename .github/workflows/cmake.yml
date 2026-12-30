@@ -3,6 +3,10 @@ name: CMake
 on:
   - push
   - pull_request
+  - workflow_dispatch
+
+permissions:
+  contents: read
 
 env:
   # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
@@ -79,8 +83,44 @@ jobs:
     - name: Build
       run: ${{matrix.cmake}} --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} --target install
 
-#    - name: Upload build
-#      uses: actions/upload-artifact@v3
-#      with:
-#        name: buildoutput
-#        path: ${{github.workspace}}/build/
+    - name: Package Windows build
+      if: matrix.os == 'windows-latest'
+      shell: pwsh
+      run: Compress-Archive -Path build/install/* -DestinationPath opentrack-windows-x64.zip -Force
+
+    - name: Package macOS build
+      if: matrix.os == 'macos-latest'
+      run: ditto -c -k --sequesterRsrc --keepParent build/install/opentrack.app opentrack-macos.zip
+
+    - name: Upload package
+      if: matrix.os != 'ubuntu-latest'
+      uses: actions/upload-artifact@v4
+      with:
+        name: opentrack-${{ matrix.os }}
+        path: opentrack-*
+        if-no-files-found: error
+
+  publish-prerelease:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Download packages
+      uses: actions/download-artifact@v4
+      with:
+        path: dist
+        merge-multiple: true
+
+    - name: Publish prerelease
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tag="build-${GITHUB_SHA:0:12}-${GITHUB_RUN_NUMBER}"
+        gh release create "$tag" dist/* \
+          --repo "$GITHUB_REPOSITORY" \
+          --title "Build ${GITHUB_SHA:0:7}" \
+          --notes "Automated prerelease built from commit ${GITHUB_SHA}." \
+          --prerelease \
+          --target "$GITHUB_SHA"
